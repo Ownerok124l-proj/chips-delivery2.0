@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Chips Delivery — Cartagena to Miami</title>
+<style>
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; height:100%; overflow:hidden; background:#1f2b1f; }
+  body{ font-family:system-ui,Segoe UI,Arial,sans-serif; color:#fff;
+       display:flex; flex-direction:column; }
+  header{ display:flex; align-items:center; gap:8px; padding:6px 12px;
+          background:#14230f; flex-shrink:0; }
+  header h1{ font-size:15px; margin:0; letter-spacing:.4px; }
+  .stat{ font-size:12px; background:#1d3315; padding:3px 9px; border-radius:7px; white-space:nowrap; }
+  .stat b{ color:#e8c44d; }
+  #stage{ flex:1; min-height:0; display:flex; align-items:stretch; justify-content:center; }
+  canvas{ width:100%; height:100%; object-fit:contain; touch-action:none; display:block; }
+  #hint{ flex-shrink:0; font-size:12px; padding:6px 14px; background:#1a2a16;
+        opacity:.9; line-height:1.5; }
+  .keys{ display:inline-block; padding:1px 6px; border-radius:5px; background:#1d3315; margin:0 2px; }
+  #overlay{ position:fixed; inset:0; background:rgba(10,16,8,.94);
+            display:flex; flex-direction:column; align-items:center; justify-content:center;
+            gap:12px; text-align:center; z-index:5; padding:16px; }
+  #overlay h2{ font-size:24px; margin:0; }
+  #overlay p{ max-width:420px; font-size:14px; line-height:1.6; opacity:.95; }
+  button{ font-size:16px; padding:12px 28px; border:none; border-radius:10px;
+          background:#e8c44d; color:#241a05; font-weight:700; cursor:pointer; }
+  button:active{ transform:scale(.97); }
+  .hidden{ display:none; }
+  #toast{ position:fixed; bottom:18px; left:50%; transform:translateX(-50%);
+          background:#241a05; color:#e8c44d; padding:7px 18px; border-radius:8px;
+          font-size:14px; z-index:6; opacity:0; transition:.3s; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🍟 Chips Delivery</h1>
+  <span class="stat">📦 <b id="sBoxes">0</b></span>
+  <span class="stat">💵 <b id="sMoney">0</b> $</span>
+  <span class="stat">⛽ <b id="sFuel">100</b></span>
+  <span class="stat">🏆 <b id="sBest">0</b></span>
+</header>
+<div id="stage"><canvas id="game"></canvas></div>
+<div id="hint">Управление: <span class="keys">←</span><span class="keys">→</span> / <span class="keys">A</span><span class="keys">D</span> (клавиатура) или касание экрана (пальцем)<br>
+Вези чипсы по суше из Картахены в Майами. Ямы и встречные машины отнимают груз, <b>⛽</b> — топливо.</div>
+<div id="overlay">
+  <h2>🚚 Выезд из Картахены</h2>
+  <p>Ты — курьер колумбийских чипсов. Гони по суше как можно дальше к Майами (верх поля).<br>
+  Поймал <b>📦</b> — +1 коробка и 5 $. Поймал <b>⛽</b> — топливо. В <b>🕳️</b> яму — минус коробка, во <b>🚛</b> встречную машину — минус 3.</p>
+  <button id="startBtn">В путь</button>
+</div>
+<div id="toast"></div>
+<script>
+"use strict";
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+
+// ---- размер canvas подстраивается под окно/экран (любой браузер, любой экран)
+const LOGICAL_W = 600, LOGICAL_H = 820; // логические координаты игры — фиксированы
+let DPR = Math.min(window.devicePixelRatio||1, 3);
+
+function resize(){
+  const sw = document.getElementById('stage').clientWidth;
+  const sh = document.getElementById('stage').clientHeight;
+  const scale = Math.min(sw/LOGICAL_W, sh/LOGICAL_H);
+  const cssW = Math.round(LOGICAL_W*scale), cssH = Math.round(LOGICAL_H*scale);
+  cv.style.width  = cssW+'px';
+  cv.style.height = cssH+'px';
+  cv.width  = Math.round(cssW*DPR);
+  cv.height = Math.round(cssH*DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  // после ресайза не перерисовываем сами — loop() рисует каждый кадр
+}
+window.addEventListener('resize', resize);
+
+// координаты касания -> логические координаты игры
+function logicalX(clientX){
+  const r = cv.getBoundingClientRect();
+  return (clientX - r.left) * (LOGICAL_W / r.width);
+}
+function logicalY(clientY){
+  const r = cv.getBoundingClientRect();
+  return (clientY - r.top) * (LOGICAL_H / r.height);
+}
+
+const startBtn = document.getElementById('startBtn');
+const overlay = document.getElementById('overlay');
+const el = id => document.getElementById(id);
+let best = Number(localStorage.getItem('chipsBest')||0);
+el('sBest').textContent = best;
+
+const W = LOGICAL_W, H = LOGICAL_H;
+let truck, boxes, money, fuel, score, run, t, speed, level;
+
+function newTruck(){ return { x: W/2, y: H-90, w: 40, h: 52, vx: 0 }; }
+
+function reset(){
+  truck = newTruck(); boxes = []; money = 0; fuel = 100;
+  score = 0; t = 0; speed = 3.4; level = 1;
+  spawn(8); updateHud();
+}
+
+function spawn(n){
+  for(let i=0;i<n;i++){
+    const kind = Math.random()<0.22 ? 'fuel' : (Math.random()<0.30 ? 'car' : 'box');
+    boxes.push({
+      x: 70 + Math.random()*(W-140),
+      y: -30 - Math.random()*H*(0.5+Math.random()*0.6),
+      r: kind==='fuel' ? 14 : (kind==='car' ? 20 : 13),
+      kind: kind,
+      vy: 0.8 + Math.random()*1.3,
+      w: kind==='car' ? 34 : 0
+    });
+  }
+}
+
+function update(){
+  if(!run) return;
+  t++;
+  truck.x += truck.vx;
+  truck.x = Math.max(40, Math.min(W-40, truck.x));
+  for(const b of boxes){ b.y += b.vy * speed; }
+  boxes = boxes.filter(b=>b.y < H+80);
+  if(boxes.length < 11 && Math.random()<0.04) spawn(1);
+  fuel = Math.max(0, fuel - 0.013*speed);
+
+  for(let i=boxes.length-1;i>=0;i--){
+    const b=boxes[i];
+    const dx = Math.abs(b.x-truck.x), dy = Math.abs(b.y-truck.y);
+    const hitR = b.kind==='car' ? 26 : b.r+16;
+    if(dx < hitR && dy < b.r+26){
+      if(b.kind==='box'){ score++; money+=5; toast('+1 коробка, +5 $'); }
+      else if(b.kind==='fuel'){ fuel = Math.min(150, fuel+35); toast('⛽ +35 топлива'); }
+      else { if(score>=3) score-=3; money = Math.max(0, money-6); toast('🚛 авария — минус 3 коробки'); }
+      boxes.splice(i,1);
+    }
+  }
+  updateHud();
+  if(fuel<=0){ end('⛽ Бак пуст — курьер встал где-то у Панамы'); }
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle='#7fb2e5'; ctx.fillRect(0,0,W,74);
+  ctx.fillStyle='#f2efe7'; ctx.fillRect(0,66,W,8);
+  ctx.fillStyle='#2c5d8f'; ctx.font='bold 17px system-ui';
+  ctx.fillText('🇺🇸 МАЙАМИ — сдай груз', 16, 46);
+  ctx.fillStyle='#8a6d3b'; ctx.fillRect(0,74,W,12);
+  ctx.fillStyle='#3a3f45'; ctx.fillRect(0,86,W,H-86);
+  ctx.fillStyle='#e8c44d';
+  for(let y=96; y<H; y+=46){
+    const blink = Math.floor(t/6)%2===0 ? 1 : 0.35;
+    ctx.globalAlpha = blink;
+    ctx.fillRect(W/2-2, y, 4, 24);
+    ctx.fillRect(90, y, 4, 24);
+    ctx.fillRect(W-94, y, 4, 24);
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle='#5f7f4d';
+  for(let i=0;i<5;i++){
+    const y = 140 + (i*157 + t*0.6)%(H-200);
+    ctx.beginPath(); ctx.arc(22, y, 16, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(W-22, y, 14, 0, Math.PI*2); ctx.fill();
+  }
+
+  for(const b of boxes){
+    ctx.save(); ctx.translate(b.x, b.y);
+    if(b.kind==='box'){
+      ctx.fillStyle='#e8c44d'; ctx.fillRect(-11,-11,22,22);
+      ctx.fillStyle='#241a05'; ctx.fillRect(-6,-6,12,6);
+    } else if(b.kind==='fuel'){
+      ctx.fillStyle='#56c5d6'; ctx.beginPath();
+      ctx.arc(0,0,12,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#0d2b45'; ctx.beginPath();
+      ctx.moveTo(0,-7); ctx.lineTo(-8,7); ctx.lineTo(8,7); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.fillStyle='#b0b7c0'; ctx.fillRect(-17,-12,34,26);
+      ctx.fillStyle='#241a05'; ctx.fillRect(-12,-4,10,8); ctx.fillRect(2,-4,10,8);
+      ctx.fillStyle='#c62828'; ctx.fillRect(-13,10,26,6);
+    }
+    ctx.restore();
+  }
+  ctx.save(); ctx.translate(truck.x, truck.y);
+  ctx.fillStyle='#c62828';
+  ctx.fillRect(-20,-20,40,30);
+  ctx.fillStyle='#e8c44d';
+  ctx.fillRect(-13,-26,26,10);
+  ctx.fillStyle='#5a6a4a';
+  ctx.beginPath(); ctx.arc(-13,15,9,0,Math.PI*2); ctx.arc(13,15,9,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#fff';
+  ctx.fillRect(-16,-12,9,6); ctx.fillRect(7,-12,9,6);
+  ctx.restore();
+
+  ctx.fillStyle='rgba(255,255,255,.75)'; ctx.font='12px system-ui';
+  ctx.fillText('уровень '+level+' · скорость '+speed.toFixed(1), 12, H-8);
+}
+
+function loop(){
+  if(run && t%600===0 && speed<7.5){ speed+=0.5; level++; toast('🌵 дорога хуже — уровень '+level); }
+  update(); draw();
+  requestAnimationFrame(loop);
+}
+
+function end(msg){
+  run=false;
+  if(score>best){ best=score; localStorage.setItem('chipsBest',best); el('sBest').textContent=best; }
+  ctx.fillStyle='rgba(10,16,8,.9)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#fff'; ctx.font='bold 22px system-ui'; ctx.textAlign='center';
+  ctx.fillText('Рейс окончен', W/2, H/2-40);
+  ctx.font='17px system-ui'; ctx.fillText(msg, W/2, H/2);
+  ctx.font='bold 20px system-ui'; ctx.fillText('📦 доставлено: '+score+' · 💵 '+money+' $', W/2, H/2+44);
+  ctx.font='14px system-ui'; ctx.fillText('Рекорд: '+best+' коробок', W/2, H/2+74);
+  overlay.classList.remove('hidden');
+}
+
+function toast(msg){
+  const el=document.getElementById('toast');
+  el.textContent=msg; el.style.opacity=1;
+  clearTimeout(toast._t); toast._t=setTimeout(()=>el.style.opacity=0, 1400);
+}
+function updateHud(){
+  el('sBoxes').textContent=score;
+  el('sMoney').textContent=money;
+  el('sFuel').textContent=Math.ceil(fuel);
+}
+
+// ---- ввод: клавиатура (ПК) и касание (телефон/планшет) — один код, оба пути
+const keys={};
+window.addEventListener('keydown',e=>{
+  keys[e.key]=true;
+  if(['ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  if(e.key===' ' && run){ toast('📯 бип!'); }
+});
+window.addEventListener('keyup',e=>keys[e.key]=false);
+setInterval(()=>{
+  truck.vx = ((keys['ArrowLeft']||keys['a']||keys['A']?-1:0)+(keys['ArrowRight']||keys['d']||keys['D']?1:0))*4.8;
+}, 30);
+
+cv.addEventListener('touchstart',e=>{ e.preventDefault(); },{passive:false});
+cv.addEventListener('touchmove',e=>{ e.preventDefault();
+  truck.x = Math.max(40, Math.min(W-40, logicalX(e.touches[0].clientX)));
+},{passive:false});
+cv.addEventListener('touchend',e=>{ e.preventDefault(); },{passive:false});
+
+// клик по кнопке работает и мышью (ПК), и касанием (телефон)
+startBtn.addEventListener('click',()=>{ overlay.classList.add('hidden'); reset(); run=true; });
+
+resize();
+reset(); run=false; draw();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
